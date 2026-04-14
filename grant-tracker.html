@@ -1,0 +1,2011 @@
+<!--
+  Grant Tracker — External services & data flow
+  ───────────────────────────────────────────────
+  This file is a self-contained, client-side-only tool. No backend. All data
+  lives in your browser's localStorage (key: "csgt-v4"). It does make the
+  following external network requests:
+
+  1. Google Fonts (fonts.googleapis.com)
+     - Loads IBM Plex Sans/Mono typefaces.
+     - Google sees your IP + user-agent when you open this page.
+
+  2. pdf.js (cdnjs.cloudflare.com)
+     - Loads Mozilla's PDF parsing library for confirmation-of-transfer import.
+     - Cloudflare sees your IP. The script runs locally; PDF contents are NOT
+       sent to any server.
+
+  3. Frankfurter FX rate API (api.frankfurter.dev)
+     - Fetches historical CHF→USD exchange rates for each grant's vest date.
+     - The API sees the dates you request (i.e. your vest dates). No other
+       financial data is sent. This is an open-source, ECB-data-backed service.
+     - Triggered on CSV import and by the "Refresh FX Rates" button.
+
+  4. localStorage
+     - All grant and transfer data is persisted in the browser's localStorage.
+     - Accessible to any script running on the same origin. If you host this
+       file on a shared domain, other pages on that domain could read it.
+     - Opening the file locally (file://) isolates it from web origins.
+
+  No other network calls are made. No analytics, no telemetry.
+-->
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Grant Tracker</title>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@300;400;500&display=swap');
+
+    :root {
+      --bg: #f5f4f0;
+      --surface: #fff;
+      --border: #d8d6ce;
+      --border-light: #ebe9e3;
+      --text: #1a1916;
+      --muted: #7a7870;
+      --faint: #b0aea6;
+      --accent: #c0392b;
+      --accent-bg: #fdf1f0;
+      --accent-border: #f0b8b4;
+      --ok: #27643a;
+      --ok-bg: #f0f7f2;
+      --ok-border: #c3e0cc;
+      --warn: #7a4f00;
+      --warn-bg: #fdf6e3;
+      --warn-border: #e8d5a3;
+      --info: #1a4f8a;
+      --info-bg: #eef3fb;
+      --info-border: #b5cff0;
+      --mono: 'IBM Plex Mono', monospace;
+      --sans: 'IBM Plex Sans', sans-serif;
+      --r: 4px;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0
+    }
+
+    body {
+      font-family: var(--sans);
+      background: var(--bg);
+      color: var(--text);
+      font-size: 13px;
+      line-height: 1.5;
+      min-height: 100vh
+    }
+
+    header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 0 1.5rem;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      height: 50px;
+      position: sticky;
+      top: 0;
+      z-index: 100
+    }
+
+    .logo {
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 500;
+      letter-spacing: .06em;
+      display: flex;
+      align-items: center;
+      gap: 8px
+    }
+
+    .logo-dot {
+      width: 7px;
+      height: 7px;
+      background: var(--accent);
+      border-radius: 50%
+    }
+
+    nav {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 0 1.5rem;
+      display: flex
+    }
+
+    nav button {
+      font-family: var(--sans);
+      font-size: 11px;
+      font-weight: 500;
+      letter-spacing: .05em;
+      text-transform: uppercase;
+      padding: 11px 14px;
+      border: none;
+      background: none;
+      color: var(--muted);
+      cursor: pointer;
+      border-bottom: 2px solid transparent;
+      margin-bottom: -1px;
+      transition: color .15s
+    }
+
+    nav button.active {
+      color: var(--text);
+      border-bottom-color: var(--accent)
+    }
+
+    nav button:hover:not(.active) {
+      color: var(--text)
+    }
+
+    main {
+      padding: 1.25rem 1.5rem
+    }
+
+    .tab-content {
+      display: none
+    }
+
+    .tab-content.active {
+      display: block
+    }
+
+    .btn {
+      font-family: var(--sans);
+      font-size: 12px;
+      font-weight: 500;
+      padding: 5px 12px;
+      border-radius: var(--r);
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      cursor: pointer;
+      transition: background .1s;
+      white-space: nowrap;
+      height: 30px;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px
+    }
+
+    .btn:hover {
+      background: var(--bg)
+    }
+
+    .btn.primary {
+      background: var(--text);
+      color: var(--surface);
+      border-color: var(--text)
+    }
+
+    .btn.primary:hover {
+      background: #333
+    }
+
+    .btn.danger {
+      color: var(--accent);
+      border-color: var(--accent-border)
+    }
+
+    .btn.danger:hover {
+      background: var(--accent-bg)
+    }
+
+    .btn.sm {
+      font-size: 11px;
+      padding: 3px 8px;
+      height: 24px
+    }
+
+    .btn-row {
+      display: flex;
+      gap: 6px;
+      flex-wrap: wrap;
+      align-items: center
+    }
+
+    .stats-row {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+      gap: 8px;
+      margin-bottom: 1.25rem
+    }
+
+    .stat {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--r);
+      padding: 10px 12px
+    }
+
+    .stat-label {
+      font-size: 10px;
+      letter-spacing: .07em;
+      text-transform: uppercase;
+      color: var(--muted);
+      margin-bottom: 3px
+    }
+
+    .stat-value {
+      font-family: var(--mono);
+      font-size: 17px;
+      font-weight: 500
+    }
+
+    .stat-value.warn {
+      color: var(--accent)
+    }
+
+    .stat-value.ok {
+      color: var(--ok)
+    }
+
+    .panel {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--r);
+      margin-bottom: 1rem;
+      overflow-x: auto
+    }
+
+    .panel-header {
+      padding: 9px 12px;
+      border-bottom: 1px solid var(--border-light);
+      font-size: 10px;
+      font-weight: 500;
+      letter-spacing: .06em;
+      text-transform: uppercase;
+      color: var(--muted);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse
+    }
+
+    th {
+      font-size: 10px;
+      letter-spacing: .06em;
+      text-transform: uppercase;
+      color: var(--muted);
+      font-weight: 500;
+      padding: 7px 10px;
+      text-align: left;
+      border-bottom: 1px solid var(--border-light);
+      white-space: nowrap
+    }
+
+    td {
+      padding: 7px 10px;
+      border-bottom: 1px solid var(--border-light);
+      vertical-align: middle
+    }
+
+    tr:last-child td {
+      border-bottom: none
+    }
+
+    tbody tr:hover td {
+      background: #fafaf8
+    }
+
+    .mono {
+      font-family: var(--mono)
+    }
+
+    .right {
+      text-align: right
+    }
+
+    .muted {
+      color: var(--muted)
+    }
+
+    tfoot td {
+      font-weight: 500;
+      border-top: 1px solid var(--border);
+      background: var(--bg)
+    }
+
+    .badge {
+      display: inline-block;
+      padding: 2px 6px;
+      border-radius: 2px;
+      font-size: 10px;
+      font-weight: 500;
+      letter-spacing: .03em;
+      font-family: var(--mono)
+    }
+
+    .badge-ok {
+      background: var(--ok-bg);
+      color: var(--ok)
+    }
+
+    .badge-warn {
+      background: var(--warn-bg);
+      color: var(--warn)
+    }
+
+    .badge-err {
+      background: var(--accent-bg);
+      color: var(--accent)
+    }
+
+    .badge-info {
+      background: var(--info-bg);
+      color: var(--info)
+    }
+
+    .badge-neutral {
+      background: var(--bg);
+      color: var(--muted);
+      border: 1px solid var(--border)
+    }
+
+    .prog {
+      height: 4px;
+      background: var(--border-light);
+      border-radius: 2px;
+      overflow: hidden;
+      min-width: 50px
+    }
+
+    .prog-fill {
+      height: 100%;
+      background: var(--accent);
+      border-radius: 2px
+    }
+
+    .prog-fill.done {
+      background: var(--ok)
+    }
+
+    .alert {
+      padding: 9px 12px;
+      border-radius: var(--r);
+      font-size: 12px;
+      margin-bottom: 1rem;
+      display: flex;
+      gap: 8px;
+      align-items: flex-start
+    }
+
+    .alert.warn {
+      background: var(--warn-bg);
+      color: var(--warn);
+      border: 1px solid var(--warn-border)
+    }
+
+    .alert.err {
+      background: var(--accent-bg);
+      color: var(--accent);
+      border: 1px solid var(--accent-border)
+    }
+
+    .alert.ok {
+      background: var(--ok-bg);
+      color: var(--ok);
+      border: 1px solid var(--ok-border)
+    }
+
+    .alert.info {
+      background: var(--info-bg);
+      color: var(--info);
+      border: 1px solid var(--info-border)
+    }
+
+    .drop-zone {
+      border: 2px dashed var(--border);
+      border-radius: var(--r);
+      padding: 1.5rem;
+      text-align: center;
+      color: var(--muted);
+      cursor: pointer;
+      transition: border-color .15s, background .15s;
+      position: relative
+    }
+
+    .drop-zone.over,
+    .drop-zone:hover {
+      border-color: var(--accent);
+      background: var(--accent-bg);
+      color: var(--text)
+    }
+
+    .drop-zone input[type=file] {
+      position: absolute;
+      inset: 0;
+      opacity: 0;
+      cursor: pointer;
+      width: 100%;
+      height: 100%
+    }
+
+    .drop-zone-title {
+      font-weight: 500;
+      font-size: 13px;
+      margin-bottom: 4px
+    }
+
+    .drop-zone-sub {
+      font-size: 11px;
+      color: var(--faint)
+    }
+
+    .modal-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(0, 0, 0, .35);
+      z-index: 200;
+      align-items: center;
+      justify-content: center;
+      padding: 1.5rem
+    }
+
+    .modal-backdrop.open {
+      display: flex
+    }
+
+    .modal {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 1.25rem;
+      max-width: 780px;
+      width: 100%;
+      max-height: 85vh;
+      overflow-y: auto
+    }
+
+    .modal-title {
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 500;
+      margin-bottom: 1rem;
+      padding-bottom: 9px;
+      border-bottom: 1px solid var(--border-light);
+      display: flex;
+      justify-content: space-between;
+      align-items: center
+    }
+
+    .imp-tabs {
+      display: flex;
+      border-bottom: 1px solid var(--border);
+      margin-bottom: 1rem
+    }
+
+    .imp-tab {
+      font-family: var(--sans);
+      font-size: 11px;
+      font-weight: 500;
+      letter-spacing: .04em;
+      text-transform: uppercase;
+      padding: 8px 14px;
+      border: none;
+      background: none;
+      color: var(--muted);
+      cursor: pointer;
+      border-bottom: 2px solid transparent;
+      margin-bottom: -1px
+    }
+
+    .imp-tab.active {
+      color: var(--text);
+      border-bottom-color: var(--accent)
+    }
+
+    .import-log {
+      font-family: var(--mono);
+      font-size: 11px;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: var(--r);
+      padding: 10px;
+      max-height: 220px;
+      overflow-y: auto;
+      margin-top: 10px;
+      white-space: pre-wrap;
+      color: var(--text);
+      line-height: 1.6
+    }
+
+    .log-ok {
+      color: var(--ok)
+    }
+
+    .log-warn {
+      color: var(--warn)
+    }
+
+    .log-err {
+      color: var(--accent)
+    }
+
+    .log-info {
+      color: var(--info)
+    }
+
+    details summary {
+      cursor: pointer;
+      list-style: none;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 12px;
+      color: var(--muted)
+    }
+
+    details summary::before {
+      content: '▶';
+      font-size: 8px;
+      transition: transform .15s;
+      flex-shrink: 0
+    }
+
+    details[open] summary::before {
+      transform: rotate(90deg)
+    }
+
+    details summary:hover {
+      color: var(--text)
+    }
+
+    .combined-detail {
+      display: inline
+    }
+
+    .combined-detail summary {
+      display: inline;
+      font-size: inherit
+    }
+
+    .combined-detail summary::before {
+      content: '';
+      display: none
+    }
+
+    .combined-detail summary .badge {
+      cursor: pointer;
+      text-decoration: underline;
+      text-decoration-style: dotted;
+      text-underline-offset: 2px
+    }
+
+    .combined-detail[open] summary .badge {
+      opacity: .6
+    }
+
+    .prog-detail summary {
+      display: block;
+      list-style: none;
+      cursor: pointer
+    }
+
+    .prog-detail summary::before {
+      content: '';
+      display: none
+    }
+
+    .prog-detail summary:hover .prog-fill {
+      opacity: .8
+    }
+
+    .combined-table {
+      margin-top: 4px;
+      font-size: 11px;
+      width: auto;
+      border: 1px solid var(--border-light);
+      border-radius: 3px
+    }
+
+    .combined-table th {
+      font-size: 9px;
+      padding: 3px 8px
+    }
+
+    .combined-table td {
+      padding: 3px 8px;
+      font-size: 11px
+    }
+
+    .src {
+      font-size: 10px;
+      font-family: var(--mono);
+      color: var(--faint);
+      font-style: italic
+    }
+
+    .empty {
+      padding: 2rem;
+      text-align: center;
+      color: var(--muted);
+      font-size: 12px
+    }
+
+    .guide {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--r);
+      margin-bottom: 1rem
+    }
+
+    .guide-toggle {
+      width: 100%;
+      padding: 10px 12px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: none;
+      border: none;
+      cursor: pointer;
+      font-family: var(--sans);
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text)
+    }
+
+    .guide-toggle:hover {
+      background: var(--bg)
+    }
+
+    .guide-toggle .muted {
+      font-size: 10px;
+      font-weight: 400;
+      letter-spacing: .05em;
+      text-transform: uppercase
+    }
+
+    .guide-body {
+      display: none;
+      padding: 0 12px 12px;
+      font-size: 12px;
+      line-height: 1.65
+    }
+
+    .guide.open .guide-body {
+      display: block
+    }
+
+    .guide-body h3 {
+      font-family: var(--mono);
+      font-size: 11px;
+      font-weight: 500;
+      letter-spacing: .04em;
+      text-transform: uppercase;
+      color: var(--muted);
+      margin: 10px 0 6px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border-light)
+    }
+
+    .guide-body h3:first-child {
+      margin-top: 0;
+      padding-top: 0;
+      border-top: none
+    }
+
+    .guide-body ol {
+      padding-left: 1.4em;
+      margin: 4px 0
+    }
+
+    .guide-body li {
+      margin-bottom: 3px
+    }
+
+    .guide-body code {
+      font-family: var(--mono);
+      font-size: 11px;
+      background: var(--bg);
+      padding: 1px 4px;
+      border-radius: 2px;
+      border: 1px solid var(--border-light)
+    }
+
+    .guide-body .step-note {
+      color: var(--muted);
+      font-size: 11px;
+      font-style: italic;
+      margin-top: 2px
+    }
+
+    .imp-steps {
+      background: var(--bg);
+      border: 1px solid var(--border-light);
+      border-radius: var(--r);
+      padding: 8px 10px;
+      margin-bottom: 10px;
+      font-size: 11px;
+      line-height: 1.6
+    }
+
+    .imp-steps summary {
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--info);
+      cursor: pointer
+    }
+
+    .imp-steps ol {
+      padding-left: 1.3em;
+      margin: 4px 0 0
+    }
+
+    .imp-steps li {
+      margin-bottom: 2px
+    }
+
+    .imp-steps code {
+      font-family: var(--mono);
+      font-size: 10px;
+      background: var(--surface);
+      padding: 1px 3px;
+      border-radius: 2px
+    }
+
+    th.sortable {
+      cursor: pointer;
+      user-select: none;
+      position: relative;
+      padding-right: 16px
+    }
+
+    th.sortable:hover {
+      color: var(--text)
+    }
+
+    th.sortable::after {
+      content: '';
+      position: absolute;
+      right: 3px;
+      top: 50%;
+      transform: translateY(-50%);
+      font-size: 8px;
+      opacity: .35
+    }
+
+    th.sortable.asc::after {
+      content: '▲';
+      opacity: .8
+    }
+
+    th.sortable.desc::after {
+      content: '▼';
+      opacity: .8
+    }
+
+    .fg {
+      display: flex;
+      flex-direction: column;
+      gap: 3px
+    }
+
+    .fg label {
+      font-size: 10px;
+      letter-spacing: .06em;
+      text-transform: uppercase;
+      color: var(--muted);
+      font-weight: 500
+    }
+
+    .fg input {
+      font-family: var(--sans);
+      font-size: 13px;
+      padding: 5px 8px;
+      border: 1px solid var(--border);
+      border-radius: 3px;
+      background: var(--bg);
+      color: var(--text);
+      outline: none
+    }
+
+    .fg input:focus {
+      border-color: var(--text);
+      background: var(--surface)
+    }
+  </style>
+</head>
+
+<body>
+
+  <header>
+    <div class="logo"><span class="logo-dot"></span>GRANT TRACKER</div>
+    <div class="btn-row">
+      <button class="btn" onclick="openImport()">Import</button>
+      <button class="btn" onclick="exportJSON()">Backup JSON</button>
+    </div>
+  </header>
+
+  <nav>
+    <button class="active" onclick="showTab('grants',this)">Grants</button>
+    <button onclick="showTab('transfers',this)">Transfers</button>
+    <button onclick="showTab('rsu-sales',this)">RSU Sales</button>
+    <button onclick="showTab('ssar',this)">S-SAR Exercises</button>
+  </nav>
+
+  <main>
+    <div class="guide open" id="guide">
+      <button class="guide-toggle" onclick="this.parentElement.classList.toggle('open')">
+        <span>Getting Started</span>
+        <span class="muted" id="guide-hint">click to collapse</span>
+      </button>
+      <div class="guide-body">
+        <h3>Step 1 — Import your grants (completed transactions CSV)</h3>
+        <ol>
+          <li>In Computershare, go to <code>Library → Transactions</code></li>
+          <li>Next to the <strong>Transaction History</strong> header, click the <strong>spreadsheet download</strong> button (small grid/Excel icon)</li>
+          <li>Open the downloaded file in Excel</li>
+          <li>Delete the first 4 rows (the header junk above the actual column names) so row 1 is the column headers</li>
+          <li>Save as <code>.csv</code></li>
+          <li>Click <strong>Import</strong> above → <strong>Completed transactions CSV</strong> tab → drop the file</li>
+        </ol>
+        <p class="step-note">Only "Withhold-to-cover" rows are imported as grants. Re-importing is safe — duplicates are skipped.</p>
+
+        <h3>Step 2 — Import your transfer confirmations (PDFs)</h3>
+        <ol>
+          <li>In Computershare, go to <code>Library → Transactions</code></li>
+          <li>Filter by <strong>Transfer</strong></li>
+          <li>Download the PDF for each transfer (the "Confirmation of Transfer" documents)</li>
+          <li>Click <strong>Import</strong> above → <strong>Confirmation PDFs</strong> tab → drop all PDFs at once</li>
+        </ol>
+        <p class="step-note">Each PDF is matched to grants by vest date + cost basis. Import grants first so matching works.</p>
+
+        <h3>Step 3 — Import your sale / exercise confirmations (PDFs)</h3>
+        <ol>
+          <li>In Computershare, go to <code>Library → Transactions</code></li>
+          <li>Filter by <strong>Sell</strong> or <strong>Exercise-and-sell</strong></li>
+          <li>Download the PDF for each transaction (the "Confirmation of Sale" or "Confirmation of Exersale" documents)</li>
+          <li>Click <strong>Import</strong> above → <strong>Confirmation PDFs</strong> tab → drop all PDFs at once</li>
+        </ol>
+        <p class="step-note">PDFs are auto-detected by type: RSU sales appear in the <strong>RSU Sales</strong> tab with per-grant allocations; S-SAR exercises appear in the <strong>S-SAR Exercises</strong> tab with 1099-B details.</p>
+
+        <h3>Returning users</h3>
+        <p>Your data is saved in this browser's localStorage — just open this page again. To move to another browser, use <strong>Backup JSON</strong> / <strong>Restore backup</strong> (or just repeat the steps above).</p>
+        <p>When you have new vests, repeat step 1 for the updated CSV; existing data won't be duplicated.</p>
+        <p>When you have new transfers, sales, or S-SAR exercises, repeat steps 2–3 for the new PDFs — duplicates are skipped automatically.</p>
+      </div>
+    </div>
+
+    <div id="tab-grants" class="tab-content active">
+      <div class="stats-row" id="g-stats"></div>
+      <div class="panel">
+        <div class="panel-header"><span>Grants — from completed transactions CSV</span>
+          <div class="btn-row"><button class="btn sm" onclick="toggleAll('g-body',true)">Expand all</button><button
+              class="btn sm" onclick="toggleAll('g-body',false)">Collapse all</button><button class="btn sm"
+              onclick="fetchMissingRates()">Refresh FX Rates</button><span id="g-count"
+              class="badge badge-neutral">0</span></div>
+        </div>
+        <div id="g-body">
+          <div class="empty">Import your completed transactions CSV to populate grants.</div>
+        </div>
+      </div>
+    </div>
+
+    <div id="tab-transfers" class="tab-content">
+      <div class="stats-row" id="t-stats"></div>
+      <div class="panel">
+        <div class="panel-header"><span>Transfers — from confirmation PDFs</span>
+          <div class="btn-row"><button class="btn sm" onclick="toggleAll('t-body',true)">Expand all</button><button
+              class="btn sm" onclick="toggleAll('t-body',false)">Collapse all</button><button class="btn sm"
+              onclick="exportCSV()">Export CSV</button><span id="t-count" class="badge badge-neutral">0</span></div>
+        </div>
+        <div id="t-body">
+          <div class="empty">Import confirmation of transfer PDFs.</div>
+        </div>
+      </div>
+    </div>
+
+    <div id="tab-rsu-sales" class="tab-content">
+      <div class="stats-row" id="rs-stats"></div>
+      <div class="panel">
+        <div class="panel-header"><span>RSU Sales — from confirmation PDFs</span>
+          <div class="btn-row"><button class="btn sm" onclick="toggleAll('rs-body',true)">Expand all</button><button
+              class="btn sm" onclick="toggleAll('rs-body',false)">Collapse all</button><button class="btn sm"
+              onclick="fetchMissingSaleRates(true)">Refresh FX Rates</button><button class="btn sm"
+              onclick="exportRsuSalesCSV()">Export CSV</button><span id="rs-count" class="badge badge-neutral">0</span></div>
+        </div>
+        <div id="rs-body">
+          <div class="empty">Import sale confirmation PDFs.</div>
+        </div>
+      </div>
+    </div>
+
+    <div id="tab-ssar" class="tab-content">
+      <div class="stats-row" id="ss-stats"></div>
+      <div class="panel">
+        <div class="panel-header"><span>S-SAR Exercises — from confirmation PDFs</span>
+          <div class="btn-row"><button class="btn sm" onclick="toggleAll('ss-body',true)">Expand all</button><button
+              class="btn sm" onclick="toggleAll('ss-body',false)">Collapse all</button><button class="btn sm"
+              onclick="exportSsarCSV()">Export CSV</button><span id="ss-count" class="badge badge-neutral">0</span></div>
+        </div>
+        <div id="ss-body">
+          <div class="empty">Import S-SAR exercise confirmation PDFs.</div>
+        </div>
+      </div>
+    </div>
+
+  </main>
+
+  <!-- IMPORT MODAL -->
+  <div class="modal-backdrop" id="import-modal">
+    <div class="modal">
+      <div class="modal-title"><span>IMPORT DATA</span><button class="btn sm" onclick="closeImport()">✕ Close</button>
+      </div>
+      <div class="imp-tabs">
+        <button class="imp-tab active" onclick="showImpTab('csv',this)">Completed transactions CSV</button>
+        <button class="imp-tab" onclick="showImpTab('pdf',this)">Confirmation PDFs</button>
+        <button class="imp-tab" onclick="showImpTab('backup',this)">Restore backup</button>
+      </div>
+
+      <div id="imp-csv">
+        <div class="alert info">Source of truth for grants. Only "Withhold-to-cover" rows are imported. Re-importing is
+          safe — deduped by order reference.</div>
+        <details class="imp-steps">
+          <summary>How to get this file from Computershare</summary>
+          <ol>
+            <li>Go to <code>Library → Transactions</code></li>
+            <li>Click the <strong>spreadsheet download</strong> button (grid icon) next to the <strong>Transaction History</strong> header</li>
+            <li>Open the downloaded file in Excel</li>
+            <li>Delete the first 4 rows (the junk above the real column headers)</li>
+            <li>Save as <code>.csv</code></li>
+          </ol>
+        </details>
+        <div class="drop-zone" id="csv-drop" ondragover="dzOver(event,'csv-drop')" ondragleave="dzOut('csv-drop')"
+          ondrop="dzDropCSV(event)">
+          <input type="file" accept=".csv,.tsv,.txt" onchange="handleCSVFiles(event)" multiple>
+          <div class="drop-zone-title">Drop completed transactions CSV here</div>
+          <div class="drop-zone-sub">or click to browse · .csv / .tsv</div>
+        </div>
+        <div id="csv-log" class="import-log" style="display:none"></div>
+      </div>
+
+      <div id="imp-pdf" style="display:none">
+        <div class="alert info">Drop transfer or sale confirmation PDFs. Each PDF is auto-detected by type and deduped by Transaction ID.</div>
+        <div class="alert warn">S-SAR support: currently only Exercise &amp; Sell PDFs are supported. Exercise-and-sell-to-cover and exercise-only PDFs are not yet handled.</div>
+        <details class="imp-steps">
+          <summary>How to get these files from Computershare</summary>
+          <ol>
+            <li>Go to <code>Library → Transactions</code></li>
+            <li>Filter by <strong>Transfer</strong> or <strong>Sell</strong></li>
+            <li>Download the PDF for each transaction ("Confirmation of Transfer/Sale/Exersale" documents)</li>
+          </ol>
+        </details>
+        <div class="drop-zone" id="pdf-drop" ondragover="dzOver(event,'pdf-drop')" ondragleave="dzOut('pdf-drop')"
+          ondrop="dzDropPDF(event)">
+          <input type="file" accept=".pdf" onchange="handlePDFFiles(event)" multiple>
+          <div class="drop-zone-title">Drop confirmation PDF(s) here</div>
+          <div class="drop-zone-sub">or click to browse · .pdf · transfers, sales, S-SAR exercises</div>
+        </div>
+        <div id="pdf-log" class="import-log" style="display:none"></div>
+      </div>
+
+      <div id="imp-backup" style="display:none">
+        <div class="alert warn">Restoring replaces ALL current data.</div>
+        <div class="drop-zone" ondragover="event.preventDefault()" ondrop="dzDropBackup(event)">
+          <input type="file" accept=".json" onchange="handleBackupFile(event)">
+          <div class="drop-zone-title">Drop JSON backup here</div>
+          <div class="drop-zone-sub">or click to browse</div>
+        </div>
+        <div id="backup-log" class="import-log" style="display:none"></div>
+      </div>
+    </div>
+  </div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"
+    integrity="sha384-/1qUCSGwTur9vjf/z9lmu/eCUYbpOTgSjmpbMQZ1/CtX2v/WcAIKqRv+U1DUCG6e"
+    crossorigin="anonymous"></script>
+  <script>
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+
+    // ── State ─────────────────────────────────────────────────────────────────────
+    let S = { grants: [], transfers: [], sales: [] };
+    function persist() { try { localStorage.setItem('csgt-v4', JSON.stringify(S)); } catch (e) { } }
+    function hydrate() { try { const d = localStorage.getItem('csgt-v4'); if (d) { S = JSON.parse(d); if (!S.sales) S.sales = []; } } catch (e) { } }
+    function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 6); }
+
+    // ── Sorting ──────────────────────────────────────────────────────────────────
+    const sortState = { grants: { col: null, asc: true }, transfers: { col: null, asc: true } };
+    function toggleSort(table, col) { const s = sortState[table]; if (s.col === col) s.asc = !s.asc; else { s.col = col; s.asc = true; } renderAll(); }
+    function sortCmp(a, b) {
+      if (a == null && b == null) return 0; if (a == null) return 1; if (b == null) return -1;
+      if (typeof a === 'string' && typeof b === 'string' && /^\d{4}-\d{2}-\d{2}/.test(a) && /^\d{4}-\d{2}-\d{2}/.test(b))
+        return a.localeCompare(b);
+      const na = typeof a === 'number' ? a : parseFloat(a), nb = typeof b === 'number' ? b : parseFloat(b);
+      if (!isNaN(na) && !isNaN(nb)) return na - nb;
+      return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: 'base' });
+    }
+    function sortRows(rows, col, asc, accessor) {
+      if (!col) return rows;
+      const copy = [...rows];
+      copy.sort((a, b) => { const v = sortCmp(accessor(a, col), accessor(b, col)); return asc ? v : -v; });
+      return copy;
+    }
+    function thSortable(table, col, label, extraClass, title) {
+      const s = sortState[table];
+      const cls = ['sortable', extraClass || '', s.col === col ? (s.asc ? 'asc' : 'desc') : ''].filter(Boolean).join(' ');
+      const t = title ? ` title="${esc(title)}"` : '';
+      return `<th class="${cls}"${t} onclick="toggleSort('${table}','${col}')">${label}</th>`;
+    }
+
+    // ── Derived ───────────────────────────────────────────────────────────────────
+    function grantTransferred(gId) {
+      let t = 0;
+      S.transfers.forEach(tr => (tr.allocations || []).forEach(a => { if (a.grantId === gId) t += parseFloat(a.qty) || 0; }));
+      return t;
+    }
+    function grantSold(gId) {
+      let s = 0;
+      S.sales.forEach(sale => (sale.allocations || []).forEach(a => { if (a.grantId === gId) s += parseFloat(a.qty) || 0; }));
+      return s;
+    }
+    function grantRemaining(gId) {
+      const g = S.grants.find(g => g.id === gId);
+      return g ? (parseFloat(g.netUnits) || 0) - grantTransferred(gId) - grantSold(gId) : 0;
+    }
+    function grantTransferHistory(gId) {
+      const hist = [];
+      S.transfers.forEach(tr => (tr.allocations || []).forEach(a => {
+        if (a.grantId === gId) hist.push({ date: tr.executionDate, txnId: tr.txnId, qty: parseFloat(a.qty) || 0, totalBasis: a.totalBasis != null ? parseFloat(a.totalBasis) : null, type: 'transfer' });
+      }));
+      hist.sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+      return hist;
+    }
+    function grantSaleHistory(gId) {
+      const hist = [];
+      S.sales.forEach(sale => (sale.allocations || []).forEach(a => {
+        if (a.grantId === gId) hist.push({ date: sale.executionDate, txnId: sale.txnId, qty: parseFloat(a.qty) || 0, proceeds: a.proceeds, costBasis: a.costBasis, capitalGain: a.capitalGain, type: sale.type || 'sale' });
+      }));
+      hist.sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+      return hist;
+    }
+    function grantDispositionHistory(gId) {
+      // Combined transfer + sale history for a grant
+      return [...grantTransferHistory(gId), ...grantSaleHistory(gId)].sort((a, b) => (a.date || '').localeCompare(b.date || ''));
+    }
+
+    // ── FX Rates ─────────────────────────────────────────────────────────────────
+    async function fetchRate(date) {
+      if (!date || !date.match(/^\d{4}-\d{2}-\d{2}$/)) return null;
+      try {
+        const r = await fetch(`https://api.frankfurter.dev/v1/${date}?base=CHF&symbols=USD`);
+        if (!r.ok) return null;
+        const d = await r.json();
+        return d.rates?.USD ?? null;
+      } catch (e) { return null; }
+    }
+
+    async function fetchMissingRates(force = false) {
+      const need = S.grants.filter(g => g.date && (force || g.usdRate == null));
+      if (!need.length) return;
+      const results = await Promise.all(need.map(async g => {
+        const rate = await fetchRate(g.date);
+        return { g, rate };
+      }));
+      let fetched = 0;
+      results.forEach(({ g, rate }) => { if (rate != null) { g.usdRate = rate; fetched++; } });
+      if (fetched) { persist(); renderAll(); }
+    }
+
+    async function fetchMissingSaleRates(force = false) {
+      const need = (S.sales || []).filter(s => s.executionDate && (force || s.usdRate == null));
+      if (!need.length) return;
+      const results = await Promise.all(need.map(async s => {
+        const rate = await fetchRate(s.executionDate);
+        return { s, rate };
+      }));
+      let fetched = 0;
+      results.forEach(({ s, rate }) => { if (rate != null) { s.usdRate = rate; fetched++; } });
+      if (fetched) { persist(); renderAll(); }
+    }
+
+    function toggleAll(containerId, open) {
+      document.getElementById(containerId).querySelectorAll('details').forEach(d => d.open = open);
+    }
+
+    // ── Tabs ──────────────────────────────────────────────────────────────────────
+    function showTab(name, btn) {
+      document.querySelectorAll('.tab-content').forEach(e => e.classList.remove('active'));
+      document.querySelectorAll('nav button').forEach(e => e.classList.remove('active'));
+      document.getElementById('tab-' + name).classList.add('active');
+      btn.classList.add('active');
+      renderAll();
+    }
+
+    // ── Sorting ── (rsu-sales / ssar)
+    sortState['rsu-sales'] = { col: null, asc: true };
+    sortState.ssar = { col: null, asc: true };
+
+    // ── Render ────────────────────────────────────────────────────────────────────
+    // fmtQty: format quantity (5 decimal places by default)
+    function fmtQty(n, d = 5) { if (n == null || n === '') return '—'; const s = parseFloat(n).toFixed(d); return s[0] === '-' && +s === 0 ? s.slice(1) : s; }
+    // fmtMoney: format money (2 decimal places by default)
+    function fmtMoney(n, d = 2) { if (n == null || n === '') return '—'; const s = parseFloat(n).toFixed(d); return s[0] === '-' && +s === 0 ? s.slice(1) : s; }
+
+    function renderAll() { renderGrants(); renderTransfers(); renderRsuSales(); renderSsarExercises(); }
+
+    function renderGrants() {
+      const gs = S.grants;
+      document.getElementById('g-count').textContent = gs.length + ' grant' + (gs.length !== 1 ? 's' : '');
+      const totalU = gs.reduce((s, g) => s + (parseFloat(g.netUnits) || 0), 0);
+      const totalT = gs.reduce((s, g) => s + grantTransferred(g.id), 0);
+      const totalS = gs.reduce((s, g) => s + grantSold(g.id), 0);
+      const rem = totalU - totalT - totalS;
+      const over = gs.filter(g => grantRemaining(g.id) < -0.00001).length;
+      document.getElementById('g-stats').innerHTML = `
+    <div class="stat"><div class="stat-label">Grants</div><div class="stat-value">${gs.length}</div></div>
+    <div class="stat"><div class="stat-label">Total net units</div><div class="stat-value">${fmtQty(totalU)}</div></div>
+    <div class="stat"><div class="stat-label">Transferred</div><div class="stat-value">${fmtQty(totalT)}</div></div>
+    <div class="stat"><div class="stat-label">Sold</div><div class="stat-value">${fmtQty(totalS)}</div></div>
+    <div class="stat"><div class="stat-label">Remaining</div><div class="stat-value ${rem < -0.00001 ? 'warn' : ''}">${fmtQty(rem)}</div></div>
+    ${over ? `<div class="stat"><div class="stat-label">Over-allocated</div><div class="stat-value warn">${over}</div></div>` : ''}`;
+      if (!gs.length) { document.getElementById('g-body').innerHTML = '<div class="empty">No grants yet.</div>'; return; }
+      const gData = gs.map(g => {
+        const trans = grantTransferred(g.id);
+        const sold = grantSold(g.id);
+        const rem2 = (parseFloat(g.netUnits) || 0) - trans - sold;
+        const disposed = trans + sold;
+        const pct = g.netUnits > 0 ? Math.min(100, (disposed / parseFloat(g.netUnits)) * 100) : 0;
+        return { g, trans, sold, rem2, pct };
+      });
+      const gAccess = (r, col) => ({
+        date: r.g.date, plan: r.g.plan, quantity: parseFloat(r.g.quantity) || 0, netUnits: parseFloat(r.g.netUnits) || 0,
+        executionPrice: parseFloat(r.g.executionPrice) || 0, usdRate: parseFloat(r.g.usdRate) || 0,
+        usdBasis: r.g.usdRate && r.g.executionPrice ? (parseFloat(r.g.executionPrice) * parseFloat(r.g.usdRate)) : 0,
+        trans: r.trans, sold: r.sold, rem2: r.rem2, pct: r.pct, orderRef: r.g.orderRef
+      })[col];
+      const sorted = sortRows(gData, sortState.grants.col, sortState.grants.asc, gAccess);
+      const rows = sorted.map(({ g, trans, sold, rem2, pct }) => {
+        const over2 = rem2 < -0.00001, done = !over2 && Math.abs(rem2) < 0.00001;
+        let badge = `<span class="badge badge-info">${fmtQty(pct, 0)}%</span>`;
+        if (done) badge = '<span class="badge badge-ok">complete</span>';
+        if (over2) badge = '<span class="badge badge-err">over!</span>';
+        return `<tr>
+      <td class="mono">${esc(g.date) || '—'}</td>
+      <td>${esc(g.plan) || '—'}</td>
+      <td class="mono right">${fmtQty(g.quantity)}</td>
+      <td class="mono right">${fmtQty(g.netUnits)}</td>
+      <td class="mono right">${g.executionPrice != null ? fmtMoney(g.executionPrice) + ' ' + esc(g.currency || '') : '—'}</td>
+      <td class="mono right muted" title="ECB rate on vest date ${esc(g.date) || '?'}">${g.usdRate != null ? fmtMoney(g.usdRate, 4) : '—'}</td>
+      <td class="mono right" title="${g.usdRate != null && g.executionPrice != null ? fmtMoney(g.executionPrice) + ' CHF × ' + fmtMoney(g.usdRate, 4) : ''}">${g.usdRate != null && g.executionPrice != null ? fmtMoney(parseFloat(g.executionPrice) * parseFloat(g.usdRate)) + ' USD' : '—'}</td>
+      <td class="mono right">${fmtQty(trans)}</td>
+      <td class="mono right">${fmtQty(sold)}</td>
+      <td class="mono right ${over2 ? 'warn' : ''}">${fmtQty(rem2)}</td>
+      <td>${(() => {
+            const hist = grantDispositionHistory(g.id);
+            const bar = `<div style="display:flex;align-items:center;gap:6px"><div class="prog" style="flex:1"><div class="prog-fill ${done ? 'done' : ''}" style="width:${pct}%"></div></div>${badge}</div>`;
+            if (!hist.length) return bar;
+            const rate = g.usdRate != null ? parseFloat(g.usdRate) : null;
+            const hRows = hist.map(h => {
+              const typeLabel = h.type === 'transfer' ? 'Transfer' : h.type === 'exercise-and-sell' ? 'S-SAR' : 'Sale';
+              const basisVal = h.type === 'transfer' ? h.totalBasis : h.costBasis;
+              return `<tr><td class="mono">${esc(h.date) || '—'}</td><td>${typeLabel}</td><td class="mono right">${fmtQty(h.qty)}</td><td class="mono right">${basisVal != null ? fmtMoney(basisVal) + ' CHF' : '—'}</td><td class="mono right">${rate != null && basisVal != null ? fmtMoney(basisVal * rate) + ' USD' : '—'}</td></tr>`;
+            }).join('');
+            return `<details class="prog-detail"><summary>${bar}</summary><table class="combined-table" style="margin-top:6px"><thead><tr><th>Date</th><th>Type</th><th class="right">Qty</th><th class="right">Cost basis CHF</th><th class="right">Cost basis USD</th></tr></thead><tbody>${hRows}</tbody></table></details>`;
+          })()}</td>
+      <td class="muted" style="font-size:11px">${esc(g.orderRef) || ''}</td>
+    </tr>`;
+      }).join('');
+      document.getElementById('g-body').innerHTML = `<table>
+    <thead><tr>${thSortable('grants', 'date', 'Vest date', '', 'Grant Date in Computershare')} ${thSortable('grants', 'plan', 'Plan')}
+    ${thSortable('grants', 'quantity', 'Qty granted', 'right')} ${thSortable('grants', 'netUnits', 'Net units', 'right')}
+    ${thSortable('grants', 'executionPrice', 'Cost basis/sh', 'right')} ${thSortable('grants', 'usdRate', 'CHF/USD', 'right', 'ECB reference rate on vest date via frankfurter.dev')}
+    ${thSortable('grants', 'usdBasis', 'USD basis/sh', 'right', 'CHF cost basis × CHF/USD rate on vest date')} ${thSortable('grants', 'trans', 'Transferred', 'right')}
+    ${thSortable('grants', 'sold', 'Sold', 'right')} ${thSortable('grants', 'rem2', 'Remaining', 'right')} ${thSortable('grants', 'pct', 'Progress')}
+    ${thSortable('grants', 'orderRef', 'Order ref')}</tr></thead><tbody>${rows}</tbody></table>`;
+    }
+
+    function renderTransfers() {
+      const ts = S.transfers;
+      document.getElementById('t-count').textContent = ts.length + ' transfer' + (ts.length !== 1 ? 's' : '');
+      const totalQ = ts.reduce((s, t) => s + (parseFloat(t.totalQty) || 0), 0);
+      document.getElementById('t-stats').innerHTML = `
+    <div class="stat"><div class="stat-label">Transfers</div><div class="stat-value">${ts.length}</div></div>
+    <div class="stat"><div class="stat-label">Total units moved</div><div class="stat-value">${fmtQty(totalQ)}</div></div>`;
+      if (!ts.length) { document.getElementById('t-body').innerHTML = '<div class="empty">No transfers yet.</div>'; return; }
+      const tData = ts.map(t => ({ t, unmatched: (t.allocations || []).filter(a => !S.grants.find(g => g.id === a.grantId)).length }));
+      const tAccess = (r, col) => ({
+        executionDate: r.t.executionDate, settlementDate: r.t.settlementDate, txnId: r.t.txnId,
+        instrument: r.t.instrument, totalQty: parseFloat(r.t.totalQty) || 0, status: r.unmatched
+      })[col];
+      const defaultSort = sortState.transfers.col ? sortState.transfers : ({ col: 'executionDate', asc: false });
+      const sortedT = sortRows(tData, defaultSort.col, defaultSort.asc, tAccess);
+      const rows = sortedT.map(({ t, unmatched }) => {
+        const allocs = t.allocations || [];
+        const detail = allocs.map(a => {
+          const g = S.grants.find(g => g.id === a.grantId);
+          const rate = g?.usdRate;
+          return `<tr>
+        <td>${g ? esc(g.plan) : '<span class="badge badge-warn">unmatched</span>'}</td>
+        <td class="mono">${esc(g ? g.date : a.rawGrantDate) || '?'}</td>
+        <td class="mono right">${fmtQty(a.qty)}</td>
+        <td class="mono right">${a.costBasis != null ? fmtMoney(a.costBasis) + ' CHF' : '—'}</td>
+        <td class="mono right">${a.totalBasis != null ? fmtMoney(a.totalBasis) + ' CHF' : '—'}</td>
+        <td class="mono right muted" title="ECB rate on vest date ${esc(g ? g.date : '') || '?'}">${rate != null ? fmtMoney(rate, 4) : '—'}</td>
+        <td class="mono right">${rate != null && a.costBasis != null ? fmtMoney(a.costBasis * rate) + ' USD' : '—'}</td>
+        <td class="mono right">${rate != null && a.totalBasis != null ? fmtMoney(a.totalBasis * rate) + ' USD' : '—'}</td>
+        <td>${a.combined > 1 ? a.originalRows ? `<details class="combined-detail"><summary><span class="badge badge-info">${a.combined} combined</span></summary><table class="combined-table"><thead><tr><th class="right">Qty</th><th class="right">Cost basis/sh</th><th class="right">Total basis</th></tr></thead><tbody>${a.originalRows.map(r => `<tr><td class="mono right">${fmtQty(r.qty)}</td><td class="mono right">${fmtMoney(r.costBasis)} CHF</td><td class="mono right">${fmtMoney(r.totalBasis)} CHF</td></tr>`).join('')}</tbody></table></details>` : `<span class="badge badge-info">${a.combined} combined</span>` : ''}</td>
+      </tr>`;
+        }).join('');
+        return `<tr>
+      <td class="mono">${esc(t.executionDate) || '—'}</td>
+      <td class="mono">${esc(t.settlementDate) || '—'}</td>
+      <td class="mono" style="font-size:11px">${esc(t.txnId) || '—'}</td>
+      <td>${esc(t.instrument) || '—'}</td>
+      <td class="mono right">${fmtQty(t.totalQty)}</td>
+      <td>${unmatched ? `<span class="badge badge-warn">${unmatched} unmatched</span>` : '<span class="badge badge-ok">matched</span>'}</td>
+      <td><details><summary>${allocs.length} allocation${allocs.length !== 1 ? 's' : ''}</summary>
+        <div style="margin:6px 0 4px 12px"><table>
+          <thead><tr><th>Plan</th><th title="Grant Date in Computershare">Vest date</th><th class="right">Qty</th><th class="right">Cost basis/sh</th><th class="right">Total basis CHF</th><th class="right" title="ECB reference rate on vest date via frankfurter.dev">CHF/USD</th><th class="right" title="CHF cost basis × CHF/USD rate">Cost basis/sh USD</th><th class="right" title="CHF total basis × CHF/USD rate">Total basis USD</th><th>Note</th></tr></thead>
+          <tbody>${detail}</tbody>
+        </table></div></details></td>
+      <td><button class="btn sm danger" onclick="deleteTransfer('${esc(t.id)}')">Delete</button></td>
+    </tr>`;
+      }).join('');
+      document.getElementById('t-body').innerHTML = `<table>
+    <thead><tr>${thSortable('transfers', 'executionDate', 'Execution date')} ${thSortable('transfers', 'settlementDate', 'Settlement date')}
+    ${thSortable('transfers', 'txnId', 'Transaction ID')} ${thSortable('transfers', 'instrument', 'Instrument')}
+    ${thSortable('transfers', 'totalQty', 'Total qty', 'right')} ${thSortable('transfers', 'status', 'Status')}
+    <th>Allocations</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
+    }
+
+    function deleteTransfer(id) {
+      if (!confirm('Delete this transfer?')) return;
+      S.transfers = S.transfers.filter(t => t.id !== id);
+      persist(); renderAll();
+    }
+
+    function renderRsuSales() {
+      const ss = (S.sales || []).filter(s => s.type !== 'exercise-and-sell');
+      document.getElementById('rs-count').textContent = ss.length + ' sale' + (ss.length !== 1 ? 's' : '');
+      const totalQ = ss.reduce((s, sale) => s + (parseFloat(sale.totalQty) || 0), 0);
+      const totalNet = ss.reduce((s, sale) => s + (parseFloat(sale.netProceeds) || 0), 0);
+      const totalGain = ss.reduce((s, sale) => s + (parseFloat(sale.totalCapitalGain) || 0), 0);
+      const totalFees = ss.reduce((s, sale) => s + (parseFloat(sale.fees) || 0), 0);
+      document.getElementById('rs-stats').innerHTML = `
+    <div class="stat"><div class="stat-label">Sales</div><div class="stat-value">${ss.length}</div></div>
+    <div class="stat"><div class="stat-label">Total units sold</div><div class="stat-value">${fmtQty(totalQ)}</div></div>
+    <div class="stat"><div class="stat-label">Net proceeds CHF</div><div class="stat-value">${fmtMoney(totalNet)}</div></div>
+    <div class="stat"><div class="stat-label">Capital gain CHF</div><div class="stat-value">${fmtMoney(totalGain)}</div></div>
+    <div class="stat"><div class="stat-label">Fees CHF</div><div class="stat-value">${fmtMoney(totalFees)}</div></div>`;
+      if (!ss.length) { document.getElementById('rs-body').innerHTML = '<div class="empty">No RSU sales yet.</div>'; return; }
+      const sData = ss.map(sale => ({ sale, unmatched: (sale.allocations || []).filter(a => !S.grants.find(g => g.id === a.grantId)).length }));
+      const sAccess = (r, col) => ({
+        executionDate: r.sale.executionDate, settlementDate: r.sale.settlementDate, txnId: r.sale.txnId,
+        instrument: r.sale.instrument, totalQty: parseFloat(r.sale.totalQty) || 0, salePrice: parseFloat(r.sale.salePrice) || 0,
+        grossProceeds: parseFloat(r.sale.grossProceeds) || 0, netProceeds: parseFloat(r.sale.netProceeds) || 0,
+        totalCapitalGain: parseFloat(r.sale.totalCapitalGain) || 0, status: r.unmatched
+      })[col];
+      const defaultSort = sortState['rsu-sales'].col ? sortState['rsu-sales'] : ({ col: 'executionDate', asc: false });
+      const sortedS = sortRows(sData, defaultSort.col, defaultSort.asc, sAccess);
+      const rows = sortedS.map(({ sale, unmatched }) => {
+        const allocs = sale.allocations || [];
+        const fxRate = sale.usdRate;
+        const detail = allocs.map(a => {
+          const g = S.grants.find(g => g.id === a.grantId);
+          const rate = g?.usdRate ?? sale.usdRate;
+          return `<tr>
+          <td>${g ? esc(g.plan) : (a.plan ? esc(a.plan) : '—')}</td>
+          <td class="mono">${esc(g ? g.date : a.rawGrantDate) || '?'}</td>
+          <td class="mono right">${fmtQty(a.qty)}</td>
+          <td class="mono right">${a.salePrice != null ? fmtMoney(a.salePrice) + ' CHF' : '—'}</td>
+          <td class="mono right">${a.proceeds != null ? fmtMoney(a.proceeds) + ' CHF' : '—'}</td>
+          <td class="mono right">${a.costBasis != null ? fmtMoney(a.costBasis) + ' CHF' : '—'}</td>
+          <td class="mono right">${rate != null && a.costBasis != null ? fmtMoney(a.costBasis * rate) + ' USD' : '—'}</td>
+          <td class="mono right">${a.capitalGain != null ? fmtMoney(a.capitalGain) + ' CHF' : '—'}</td>
+          <td class="mono right muted">${rate != null ? fmtMoney(rate, 4) : '—'}</td>
+          <td class="mono right">${rate != null && a.capitalGain != null ? fmtMoney(a.capitalGain * rate) + ' USD' : '—'}</td>
+        </tr>`;
+        }).join('');
+        const detailCol = `<details><summary>${allocs.length} allocation${allocs.length !== 1 ? 's' : ''}</summary>
+            <div style="margin:6px 0 4px 12px"><table>
+              <thead><tr><th>Plan</th><th>Vest date</th><th class="right">Qty</th><th class="right">Sale price</th><th class="right">Proceeds</th><th class="right">Cost basis CHF</th><th class="right">Cost basis USD</th><th class="right">Capital gain CHF</th><th class="right">CHF/USD</th><th class="right">Capital gain USD</th></tr></thead>
+              <tbody>${detail}</tbody>
+            </table></div></details>`;
+        const capGainUsd = fxRate != null && sale.totalCapitalGain != null ? fmtMoney(sale.totalCapitalGain * fxRate) + ' USD' : '—';
+        return `<tr>
+      <td class="mono">${esc(sale.executionDate) || '—'}</td>
+      <td class="mono">${esc(sale.settlementDate) || '—'}</td>
+      <td class="mono" style="font-size:11px">${esc(sale.txnId) || '—'}</td>
+      <td>${esc(sale.instrument) || '—'}</td>
+      <td class="mono right">${fmtQty(sale.totalQty)}</td>
+      <td class="mono right">${sale.salePrice != null ? fmtMoney(sale.salePrice) + ' CHF' : '—'}</td>
+      <td class="mono right">${sale.grossProceeds != null ? fmtMoney(sale.grossProceeds) + ' CHF' : '—'}</td>
+      <td class="mono right">${sale.fees != null ? fmtMoney(sale.fees) + ' CHF' : '—'}</td>
+      <td class="mono right">${sale.netProceeds != null ? fmtMoney(sale.netProceeds) + ' CHF' : '—'}</td>
+      <td class="mono right">${sale.totalCapitalGain != null ? fmtMoney(sale.totalCapitalGain) + ' CHF' : '—'}</td>
+      <td class="mono right">${capGainUsd}</td>
+      <td>${unmatched ? `<span class="badge badge-warn">${unmatched} unmatched</span>` : '<span class="badge badge-ok">matched</span>'}</td>
+      <td>${detailCol}</td>
+      <td><button class="btn sm danger" onclick="deleteSale('${esc(sale.id)}')">Delete</button></td>
+    </tr>`;
+      }).join('');
+      document.getElementById('rs-body').innerHTML = `<table>
+    <thead><tr>${thSortable('rsu-sales', 'executionDate', 'Execution date')} ${thSortable('rsu-sales', 'settlementDate', 'Settlement')}
+    ${thSortable('rsu-sales', 'txnId', 'Transaction ID')}
+    ${thSortable('rsu-sales', 'instrument', 'Instrument')} ${thSortable('rsu-sales', 'totalQty', 'Qty', 'right')}
+    ${thSortable('rsu-sales', 'salePrice', 'Sale price', 'right')} ${thSortable('rsu-sales', 'grossProceeds', 'Gross', 'right')}
+    <th class="right">Fees</th> ${thSortable('rsu-sales', 'netProceeds', 'Net proceeds', 'right')}
+    ${thSortable('rsu-sales', 'totalCapitalGain', 'Capital gain CHF', 'right')} <th class="right">Capital gain USD</th> ${thSortable('rsu-sales', 'status', 'Status')}
+    <th>Details</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
+    }
+
+    function sumTaxWithholding(sale) {
+      const tw = sale.taxWithholding;
+      if (!tw) return 0;
+      return (parseFloat(tw.federal) || 0) + (parseFloat(tw.state) || 0) + (parseFloat(tw.local) || 0) +
+        (parseFloat(tw.medicare) || 0) + (parseFloat(tw.socialSecurity) || 0);
+    }
+
+    function renderSsarExercises() {
+      const ss = (S.sales || []).filter(s => s.type === 'exercise-and-sell');
+      document.getElementById('ss-count').textContent = ss.length + ' exercise' + (ss.length !== 1 ? 's' : '');
+      const totalExercised = ss.reduce((s, sale) => s + (parseFloat(sale.exercisedQty) || 0), 0);
+      const totalResulting = ss.reduce((s, sale) => s + (parseFloat(sale.totalQty) || 0), 0);
+      const totalNet = ss.reduce((s, sale) => s + (parseFloat(sale.netProceeds) || 0), 0);
+      const totalTax = ss.reduce((s, sale) => s + sumTaxWithholding(sale), 0);
+      document.getElementById('ss-stats').innerHTML = `
+    <div class="stat"><div class="stat-label">Exercises</div><div class="stat-value">${ss.length}</div></div>
+    <div class="stat"><div class="stat-label">S-SARs exercised</div><div class="stat-value">${fmtQty(totalExercised, 0)}</div></div>
+    <div class="stat"><div class="stat-label">Resulting shares</div><div class="stat-value">${fmtQty(totalResulting, 0)}</div></div>
+    <div class="stat"><div class="stat-label">Net proceeds CHF</div><div class="stat-value">${fmtMoney(totalNet)}</div></div>
+    <div class="stat"><div class="stat-label">Tax withheld CHF</div><div class="stat-value">${fmtMoney(totalTax)}</div></div>`;
+      if (!ss.length) { document.getElementById('ss-body').innerHTML = '<div class="empty">No S-SAR exercises yet.</div>'; return; }
+      const sData = ss.map(sale => ({ sale }));
+      const sAccess = (r, col) => ({
+        executionDate: r.sale.executionDate, settlementDate: r.sale.settlementDate, txnId: r.sale.txnId,
+        instrument: r.sale.instrument, exercisedQty: parseFloat(r.sale.exercisedQty) || 0,
+        totalQty: parseFloat(r.sale.totalQty) || 0, salePrice: parseFloat(r.sale.salePrice) || 0,
+        grossProceeds: parseFloat(r.sale.grossProceeds) || 0, netProceeds: parseFloat(r.sale.netProceeds) || 0,
+        totalCapitalGain: parseFloat(r.sale.totalCapitalGain) || 0
+      })[col];
+      const defaultSort = sortState.ssar.col ? sortState.ssar : ({ col: 'executionDate', asc: false });
+      const sortedS = sortRows(sData, defaultSort.col, defaultSort.asc, sAccess);
+      const rows = sortedS.map(({ sale }) => {
+        const r = sale.pdfExchangeRate;
+        const proceedsCHF = (sale.grossProceeds || 0) - (sale.fees || 0);
+        const basisCHF = sale.exerciseGrossProceeds;
+        const expCHF = sale.fees;
+
+        let taxDetail = '';
+        if (sale.taxWithholding) {
+          const tw = sale.taxWithholding;
+          const taxLines = [];
+          if (tw.federal) taxLines.push(`Federal: ${fmtMoney(tw.federal)} CHF`);
+          if (tw.state) taxLines.push(`State: ${fmtMoney(tw.state)} CHF`);
+          if (tw.local) taxLines.push(`Local: ${fmtMoney(tw.local)} CHF`);
+          if (tw.medicare) taxLines.push(`Medicare: ${fmtMoney(tw.medicare)} CHF`);
+          if (tw.socialSecurity) taxLines.push(`Social Security: ${fmtMoney(tw.socialSecurity)} CHF`);
+          if (taxLines.length) taxDetail = `<div style="margin-top:6px;font-size:11px;color:var(--muted)"><strong>Tax withholding:</strong> ${taxLines.join(' · ')}</div>`;
+        }
+
+        const detailCol = `<details><summary>1099-B details</summary>
+            <div style="margin:6px 0 4px 12px"><table class="combined-table">
+              <thead><tr><th></th><th class="right">CHF</th><th class="right">USD</th></tr></thead>
+              <tbody>
+                <tr><td>1099-B Proceeds (sale − commissions)</td><td class="mono right">${fmtMoney(proceedsCHF)}</td><td class="mono right">${r ? fmtMoney(proceedsCHF * r) : '—'}</td></tr>
+                <tr><td>Cost basis (gross proceeds = FMV at exercise)</td><td class="mono right">${basisCHF != null ? fmtMoney(basisCHF) : '—'}</td><td class="mono right">${r && basisCHF != null ? fmtMoney(basisCHF * r) : '—'}</td></tr>
+                <tr><td>Selling expenses (commissions)</td><td class="mono right">${expCHF != null ? fmtMoney(expCHF) : '—'}</td><td class="mono right">${r && expCHF != null ? fmtMoney(expCHF * r) : '—'}</td></tr>
+              </tbody>
+            </table>
+            <div style="margin-top:6px;font-size:11px;color:var(--muted)">Exchange rate: ${r ?? '—'} (from PDF)${sale.exercisedQty ? ` · Exercised: ${sale.exercisedQty} S-SARs → ${fmtQty(sale.totalQty, 0)} shares` : ''}</div>
+            ${taxDetail}</div></details>`;
+
+        const capGainUsd = r != null && sale.totalCapitalGain != null ? fmtMoney(sale.totalCapitalGain * r) + ' USD' : '—';
+        return `<tr>
+      <td class="mono">${esc(sale.executionDate) || '—'}</td>
+      <td class="mono">${esc(sale.settlementDate) || '—'}</td>
+      <td class="mono" style="font-size:11px">${esc(sale.txnId) || '—'}</td>
+      <td>${esc(sale.instrument) || '—'}</td>
+      <td class="mono right">${fmtQty(sale.exercisedQty, 0)}</td>
+      <td class="mono right">${fmtQty(sale.totalQty, 0)}</td>
+      <td class="mono right">${sale.salePrice != null ? fmtMoney(sale.salePrice) + ' CHF' : '—'}</td>
+      <td class="mono right">${sale.grossProceeds != null ? fmtMoney(sale.grossProceeds) + ' CHF' : '—'}</td>
+      <td class="mono right">${sale.fees != null ? fmtMoney(sale.fees) + ' CHF' : '—'}</td>
+      <td class="mono right">${sale.netProceeds != null ? fmtMoney(sale.netProceeds) + ' CHF' : '—'}</td>
+      <td class="mono right">${sale.totalCapitalGain != null ? fmtMoney(sale.totalCapitalGain) + ' CHF' : '—'}</td>
+      <td class="mono right">${capGainUsd}</td>
+      <td>${detailCol}</td>
+      <td><button class="btn sm danger" onclick="deleteSale('${esc(sale.id)}')">Delete</button></td>
+    </tr>`;
+      }).join('');
+      document.getElementById('ss-body').innerHTML = `<table>
+    <thead><tr>${thSortable('ssar', 'executionDate', 'Execution date')} ${thSortable('ssar', 'settlementDate', 'Settlement')}
+    ${thSortable('ssar', 'txnId', 'Transaction ID')}
+    ${thSortable('ssar', 'instrument', 'Instrument')} ${thSortable('ssar', 'exercisedQty', 'Exercised', 'right')}
+    ${thSortable('ssar', 'totalQty', 'Resulting', 'right')}
+    ${thSortable('ssar', 'salePrice', 'Sale price', 'right')} ${thSortable('ssar', 'grossProceeds', 'Gross', 'right')}
+    <th class="right">Fees</th> ${thSortable('ssar', 'netProceeds', 'Net proceeds', 'right')}
+    ${thSortable('ssar', 'totalCapitalGain', 'Capital gain CHF', 'right')} <th class="right">Capital gain USD</th>
+    <th>Details</th><th></th></tr></thead><tbody>${rows}</tbody></table>`;
+    }
+
+    function deleteSale(id) {
+      if (!confirm('Delete this entry?')) return;
+      S.sales = S.sales.filter(s => s.id !== id);
+      persist(); renderAll();
+    }
+
+    // ── Import modal ──────────────────────────────────────────────────────────────
+    function openImport() { document.getElementById('import-modal').classList.add('open'); }
+    function closeImport() { document.getElementById('import-modal').classList.remove('open'); }
+    document.getElementById('import-modal').addEventListener('click', e => { if (e.target === e.currentTarget) closeImport(); });
+    function showImpTab(name, btn) {
+      ['csv', 'pdf', 'backup'].forEach(n => document.getElementById('imp-' + n).style.display = n === name ? 'block' : 'none');
+      document.querySelectorAll('.imp-tab').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+    }
+
+    // ── Drag and drop ─────────────────────────────────────────────────────────────
+    function dzOver(e, id) { e.preventDefault(); e.stopPropagation(); document.getElementById(id).classList.add('over'); }
+    function dzOut(id) { document.getElementById(id).classList.remove('over'); }
+
+    function dzDropCSV(e) {
+      e.preventDefault(); e.stopPropagation(); dzOut('csv-drop');
+      const files = Array.from(e.dataTransfer.files).filter(f => f.name.match(/\.(csv|tsv|txt)$/i));
+      if (!files.length) { alert('Please drop a CSV or TSV file.'); return; }
+      processCSVFiles(files);
+    }
+    function dzDropPDF(e) {
+      e.preventDefault(); e.stopPropagation(); dzOut('pdf-drop');
+      const files = Array.from(e.dataTransfer.files).filter(f => f.name.match(/\.pdf$/i));
+      if (!files.length) { alert('Please drop PDF files.'); return; }
+      processPDFFiles(files);
+    }
+    function dzDropBackup(e) {
+      e.preventDefault(); e.stopPropagation();
+      const files = Array.from(e.dataTransfer.files).filter(f => f.name.match(/\.json$/i));
+      if (!files.length) { alert('Please drop a JSON backup file.'); return; }
+      readBackup(files[0]);
+    }
+
+    function handleCSVFiles(e) { processCSVFiles(Array.from(e.target.files)); }
+    function handlePDFFiles(e) { processPDFFiles(Array.from(e.target.files)); }
+    function handleBackupFile(e) { if (e.target.files[0]) readBackup(e.target.files[0]); }
+
+    // ── Log helpers ───────────────────────────────────────────────────────────────
+    function logEl(id) { const el = document.getElementById(id); el.style.display = 'block'; el.innerHTML = ''; return el; }
+    function ll(el, cls, msg) { el.innerHTML += `<span class="${cls}">${esc(msg)}\n</span>`; el.scrollTop = 99999; }
+    function esc(s) { return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'); }
+
+    // ── CSV import ────────────────────────────────────────────────────────────────
+    async function processCSVFiles(files) {
+      const log = logEl('csv-log');
+      for (const f of files) {
+        const text = await f.text();
+        ll(log, 'log-info', `Processing: ${f.name}`);
+        importCSV(text, log);
+      }
+      persist(); renderAll();
+      ll(log, 'log-info', 'Fetching CHF→USD exchange rates...');
+      await fetchMissingRates();
+      ll(log, 'log-ok', 'Exchange rates updated.');
+    }
+
+    function importCSV(text, log) {
+      const firstLine = text.split('\n')[0];
+      const delim = (firstLine.match(/\t/g) || []).length > (firstLine.match(/,/g) || []).length ? '\t' : ',';
+      const lines = text.split('\n').map(l => l.trim()).filter(Boolean);
+      if (lines.length < 2) { ll(log, 'log-err', 'File too short'); return; }
+
+      const header = splitLine(lines[0], delim).map(h => h.toLowerCase().replace(/[^a-z0-9]/g, '_').replace(/_+/g, '_').replace(/^_|_$/g, ''));
+      const col = (...names) => { for (const n of names) { const i = header.findIndex(h => h.includes(n)); if (i >= 0) return i; } return -1; };
+
+      const iRef = col('order_reference', 'order_ref', 'reference');
+      const iDate = col('date');
+      const iType = col('order_type', 'type');
+      const iQty = col('quantity');
+      const iPrice = col('execution_price', 'price');
+      const iInstr = col('instrument');
+      const iProd = col('product_type');
+      const iNet = col('net_units');
+      const iTax = col('taxes');
+      const iFee = col('fees');
+      const iProc = col('net_proceeds');
+
+      ll(log, 'log-info', `  Delimiter: ${delim === '\t' ? 'TAB' : 'comma'} | Columns: ${header.length}`);
+      let added = 0, updated = 0, skipped = 0;
+
+      for (let i = 1; i < lines.length; i++) {
+        const cols = splitLine(lines[i], delim);
+        const type = iType >= 0 ? cols[iType]?.trim() : '';
+        if (!type.toLowerCase().includes('withhold')) { skipped++; continue; }
+
+        const orderRef = iRef >= 0 ? cols[iRef]?.trim() : uid();
+        const date = normaliseDate(iDate >= 0 ? cols[iDate] : '');
+        const qty = parseNum(iQty >= 0 ? cols[iQty] : '');
+        const rawPrice = iPrice >= 0 ? cols[iPrice] : '';
+        const price = parseNum(rawPrice);
+        const currency = parseCurrency(rawPrice) || 'CHF';
+        const instr = iInstr >= 0 ? cols[iInstr]?.trim() : '';
+        const prod = iProd >= 0 ? cols[iProd]?.trim() : '';
+        const netUnits = parseNum(iNet >= 0 ? cols[iNet] : '') ?? qty;
+        const taxes = parseNum(iTax >= 0 ? cols[iTax] : '');
+        const fees = parseNum(iFee >= 0 ? cols[iFee] : '');
+        const proceeds = parseNum(iProc >= 0 ? cols[iProc] : '');
+
+        const grant = {
+          id: orderRef, orderRef, date, plan: instr, instrument: instr, type: prod || type,
+          quantity: qty, executionPrice: price, currency, netUnits, taxes, fees, netProceeds: proceeds
+        };
+
+        const existing = S.grants.find(g => g.orderRef === orderRef);
+        if (existing) { Object.assign(existing, grant); updated++; ll(log, 'log-warn', `  Updated: ${orderRef} ${date} (${fmtQty(netUnits)} @ ${price} ${currency})`); }
+        else { S.grants.push(grant); added++; ll(log, 'log-ok', `  Added: ${orderRef} ${date} (${fmtQty(netUnits)} units @ ${price} ${currency})`); }
+      }
+      ll(log, 'log-info', `  Done: ${added} added, ${updated} updated, ${skipped} skipped`);
+    }
+
+    // ── PDF import ────────────────────────────────────────────────────────────────
+    async function processPDFFiles(files) {
+      const log = logEl('pdf-log');
+      for (const f of files) await parsePDF(f, log);
+      persist(); renderAll();
+      ll(log, 'log-info', 'Fetching CHF→USD exchange rates for sales...');
+      await fetchMissingSaleRates();
+      ll(log, 'log-ok', 'Sale exchange rates updated.');
+    }
+
+    async function parsePDF(file, log) {
+      ll(log, 'log-info', `\nProcessing: ${file.name}`);
+      try {
+        const ab = await file.arrayBuffer();
+        const pdf = await pdfjsLib.getDocument({ data: ab }).promise;
+        ll(log, 'log-info', `  Pages: ${pdf.numPages}`);
+
+        // Extract per-page with positional data
+        const pages = [];
+        for (let p = 1; p <= pdf.numPages; p++) {
+          const page = await pdf.getPage(p);
+          const content = await page.getTextContent();
+          pages.push(content.items.map(item => ({
+            str: item.str,
+            x: item.transform[4],
+            y: Math.round(item.transform[5]),
+            w: item.width,
+          })).filter(i => i.str.trim()));
+        }
+
+        function pageToLines(items) {
+          const buckets = {};
+          items.forEach(item => {
+            const key = Object.keys(buckets).find(k => Math.abs(Number(k) - item.y) <= 3);
+            if (key) buckets[key].push(item);
+            else buckets[item.y] = [item];
+          });
+          return Object.keys(buckets).sort((a, b) => Number(b) - Number(a))
+            .map(y => {
+              const sorted = buckets[y].sort((a, b) => a.x - b.x);
+              let line = '';
+              for (let i = 0; i < sorted.length; i++) {
+                if (i > 0) {
+                  const prevEnd = sorted[i - 1].x + (sorted[i - 1].w || 0);
+                  const gap = sorted[i].x - prevEnd;
+                  const avgCharW = (sorted[i - 1].w || 1) / (sorted[i - 1].str.length || 1);
+                  line += gap > avgCharW * 0.3 ? ' ' : '';
+                }
+                line += sorted[i].str;
+              }
+              return line;
+            });
+        }
+
+        const allLines = pages.flatMap(pageToLines).map(l => l.trim()).filter(Boolean);
+        const fullText = allLines.join(' ');
+
+        // ── Detect PDF type ──────────────────────────────────────────────────────
+        let pdfType = 'transfer'; // default
+        if (/Confirmation\s+of\s+exersale/i.test(fullText)) {
+          pdfType = 'exercise-and-sell';
+        } else if (/Confirmation\s+of\s+sale/i.test(fullText)) {
+          pdfType = 'sale';
+        } else if (/Confirmation\s+of\s+transfer/i.test(fullText)) {
+          pdfType = 'transfer';
+        }
+        ll(log, 'log-info', `  Detected type: ${pdfType}`);
+
+        // ── Parse common header fields ───────────────────────────────────────────
+        let txnId = '', execDate = '', settlDate = '', isin = '', instrument = '', totalQty = null;
+
+        for (const line of allLines) {
+          let m;
+          if (!txnId && (m = line.match(/Transaction\s*ID[:\s]+([A-Z]{2,}[A-Z0-9]{6,})/i))) txnId = m[1];
+          if (!txnId && line.match(/^TROG\d+/)) txnId = line.match(/^(TROG\d+)/)[1];
+          if (!execDate && (m = line.match(/Execution\s*date[:\s]+(\d{1,2}\s+[A-Za-z]+\s+\d{4})/i))) execDate = normaliseDate(m[1]);
+          if (!settlDate && (m = line.match(/Settlement\s*date[:\s]+(\d{1,2}\s+[A-Za-z]+\s+\d{4})/i))) settlDate = normaliseDate(m[1]);
+          if (!isin && (m = line.match(/ISIN[:\s]+([A-Z]{2}[A-Z0-9]{10})/i))) isin = m[1];
+          if (!instrument && (m = line.match(/Instrument[:\s]+([A-Z][A-Z0-9]{1,9})/i))) instrument = m[1];
+        }
+
+        // Instrument: first line that looks like "Roche ..." (not a header/footer)
+        for (const line of allLines) {
+          if (line.match(/^Roche\s+\w/i) && !line.match(/confirmation|transaction|settlement/i)) {
+            instrument = line; break;
+          }
+        }
+
+        if (!txnId) { ll(log, 'log-warn', '  WARNING: No Transaction ID found — using filename'); txnId = file.name.replace(/\.pdf$/i, ''); }
+
+        // ── Route to type-specific parser ────────────────────────────────────────
+        if (pdfType === 'transfer') {
+          parseTransferPDF(allLines, txnId, execDate, settlDate, isin, instrument, log);
+        } else {
+          parseSalePDF(allLines, txnId, execDate, settlDate, isin, instrument, pdfType, log);
+        }
+
+      } catch (err) {
+        ll(log, 'log-err', `  Error: ${err.message}`);
+        console.error(err);
+      }
+    }
+
+    // TODO: multiple grants on the same/adjacent day with similar cost basis will pick the first match — may want smarter disambiguation
+    function matchGrant(normDate, costBasis, usedGrantIds, log) {
+      const avail = g => !usedGrantIds.has(g.id);
+      // 1. exact date + cost basis
+      let grant = S.grants.find(g => avail(g) && g.date && normaliseDate(g.date) === normDate
+        && costBasis != null && g.executionPrice != null && Math.abs(parseFloat(g.executionPrice) - costBasis) < 0.10);
+      // 2. exact date only
+      if (!grant) grant = S.grants.find(g => avail(g) && g.date && normaliseDate(g.date) === normDate);
+      // 3. ±1 day + cost basis (CSV date can differ from PDF by a day)
+      let fuzzy = false;
+      if (!grant && costBasis != null) {
+        const d = new Date(normDate);
+        const nearby = [-1, 1].map(off => { const dd = new Date(d); dd.setDate(dd.getDate() + off); return dd.toISOString().slice(0, 10); });
+        grant = S.grants.find(g => avail(g) && g.date && nearby.includes(normaliseDate(g.date))
+          && g.executionPrice != null && Math.abs(parseFloat(g.executionPrice) - costBasis) < 0.10);
+        if (grant) { fuzzy = true; ll(log, 'log-warn', `  Fuzzy matched: ${normDate} ≈ ${normaliseDate(grant.date)} → grant ${grant.orderRef} (±1 day, basis ${costBasis} ≈ ${grant.executionPrice})`); }
+      }
+      if (grant) {
+        const dupes = S.grants.filter(g => avail(g) && g.id !== grant.id && g.date
+          && Math.abs(new Date(normaliseDate(g.date)) - new Date(normDate)) <= 86400000
+          && g.executionPrice != null && costBasis != null && Math.abs(parseFloat(g.executionPrice) - costBasis) < 0.10);
+        if (dupes.length) ll(log, 'log-warn', `  ${dupes.length + 1} candidate grants for ${normDate} (basis ${costBasis}), chose ${grant.orderRef}`);
+        usedGrantIds.add(grant.id);
+        if (!fuzzy) ll(log, 'log-ok', `  Matched: ${normDate} → grant ${grant.orderRef}`);
+      } else {
+        ll(log, 'log-warn', `  No match for vest date ${normDate} (basis ${costBasis}) — import grants CSV first`);
+      }
+      return grant;
+    }
+
+    function parseTransferPDF(allLines, txnId, execDate, settlDate, isin, instrument, log) {
+      let totalQty = null;
+      for (const line of allLines) {
+        let m;
+        if (totalQty == null && (m = line.match(/Transfer\s*quantity[:\s]+([\d.,]+)/i))) totalQty = parseFloat(m[1].replace(/,/g, ''));
+        if (totalQty == null && (m = line.match(/(\d+)\s+units?\b/i))) totalQty = parseFloat(m[1]);
+      }
+
+      ll(log, 'log-info', `  txnId=${txnId} execDate=${execDate} settlDate=${settlDate} totalQty=${totalQty}`);
+
+      // Parse transaction details table for transfers
+      const allocRaw = [];
+      const rowRe = /^(.+?)\s+(\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{4})\s+([\d.]+)\s+([\d.,]+)\s+CHF\s+([\d.,\s]+?)\s*CHF\s*$/i;
+
+      for (const line of allLines) {
+        if (line.match(/^Plan\b|^Grant\s*date|^Transfer|^Total\b|^Net\s*units|credited|brokerage|Computershare|IMPORTANT|Cost\s*basis\s*$/i)) continue;
+        const m = line.match(rowRe);
+        if (m) {
+          const rawDate = m[2].trim();
+          const normDate = normaliseDate(rawDate);
+          const qty = parseFloat(m[3]);
+          const basis = parseFloat(m[4].replace(/,/g, ''));
+          const total = parseFloat(m[5].replace(/[\s,]/g, ''));
+          if (qty > 0 && basis > 0) {
+            allocRaw.push({ rawGrantDate: rawDate, normDate, qty, costBasis: basis, totalBasis: total });
+            ll(log, 'log-info', `  Row: date=${normDate} qty=${qty} basis=${basis} total=${total}`);
+          }
+        }
+      }
+
+      // Combine rows with same date+basis
+      const combinedClean = {};
+      allocRaw.forEach(r => {
+        const key = `${r.normDate}|${r.costBasis}`;
+        if (!combinedClean[key]) combinedClean[key] = { rawGrantDate: r.rawGrantDate, normDate: r.normDate, costBasis: r.costBasis, qty: 0, totalBasis: 0, count: 0, originalRows: [] };
+        combinedClean[key].qty += r.qty;
+        combinedClean[key].totalBasis += r.totalBasis || 0;
+        combinedClean[key].count++;
+        combinedClean[key].originalRows.push({ qty: r.qty, costBasis: r.costBasis, totalBasis: r.totalBasis });
+      });
+
+      ll(log, 'log-info', `  Allocation groups after combining: ${Object.keys(combinedClean).length}`);
+
+      const usedGrantIds = new Set();
+      const allocations = Object.values(combinedClean).map(c => {
+        const grant = matchGrant(c.normDate, c.costBasis, usedGrantIds, log);
+        return { grantId: grant ? grant.id : null, rawGrantDate: c.normDate, qty: c.qty, costBasis: c.costBasis, totalBasis: c.totalBasis, combined: c.count, originalRows: c.count > 1 ? c.originalRows : undefined };
+      });
+
+      const transfer = { id: txnId, txnId, executionDate: execDate, settlementDate: settlDate, instrument, isin, totalQty, allocations };
+      const existing = S.transfers.find(t => t.txnId === txnId);
+      if (existing) { Object.assign(existing, transfer); ll(log, 'log-warn', `  Updated existing transfer ${txnId}`); }
+      else { S.transfers.push(transfer); ll(log, 'log-ok', `  Saved transfer ${txnId}`); }
+    }
+
+    function parseSalePDF(allLines, txnId, execDate, settlDate, isin, instrument, pdfType, log) {
+      let totalQty = null, salePrice = null, grossProceeds = null, netProceeds = null, fees = 0;
+      let capitalGainCostBasis = null, capitalGainPerInstr = null, totalCapitalGain = null;
+      // S-SAR specific
+      let exercisePrice = null, strikePrice = null, gainPerInstr = null, exercisedQty = null;
+      let exerciseGrossProceeds = null, pdfExchangeRate = null;
+      const taxWithholding = {};
+
+      for (const line of allLines) {
+        let m;
+        // Quantity - try multiple patterns
+        if (totalQty == null && (m = line.match(/Quantity\s*[-–]\s*Shares\s+([\d.,\s]+?)\s*units?/i))) totalQty = parseFloat(m[1].replace(/[\s,]/g, ''));
+        if (totalQty == null && (m = line.match(/Total\s*resulting\s*[-–]\s*Shares\s+([\d.,\s]+?)\s*units?/i))) totalQty = parseFloat(m[1].replace(/[\s,]/g, ''));
+        if (totalQty == null && (m = line.match(/^([\d][\d\s,]*)\s+units?\s*$/i))) totalQty = parseFloat(m[1].replace(/[\s,]/g, ''));
+
+        // Sale price and proceeds
+        if (salePrice == null && (m = line.match(/Sale\s*price\s+([\d.,\s]+)\s*CHF/i))) salePrice = parseFloat(m[1].replace(/[\s,]/g, ''));
+        if (grossProceeds == null && (m = line.match(/Sale\s*proceeds\s+([\d.,\s]+)\s*CHF/i))) grossProceeds = parseFloat(m[1].replace(/[\s,]/g, ''));
+        if (netProceeds == null && (m = line.match(/Net\s*proceeds\s+([\d.,\s]+)\s*CHF/i))) netProceeds = parseFloat(m[1].replace(/[\s,]/g, ''));
+        if (exerciseGrossProceeds == null && (m = line.match(/Gross\s*proceeds\s+([\d.,\s]+)\s*CHF/i))) exerciseGrossProceeds = parseFloat(m[1].replace(/[\s,]/g, ''));
+        if (pdfExchangeRate == null && (m = line.match(/Exchange\s*rate(?:\s+[A-Z]{3})?[\s:]*([\d.]+)/i))) pdfExchangeRate = parseFloat(m[1]);
+
+        // Fees — check Exchange commissions first so the plain Commissions regex doesn't double-count
+        if ((m = line.match(/Exchange\s*commissions\s+[−-]?([\d.,\s]+)\s*CHF/i))) fees += parseFloat(m[1].replace(/[\s,]/g, ''));
+        else if ((m = line.match(/Commissions\s+[−-]?([\d.,\s]+)\s*CHF/i))) fees += parseFloat(m[1].replace(/[\s,]/g, ''));
+
+        // Capital gain section (regular sales)
+        if (capitalGainCostBasis == null && (m = line.match(/Capital\s*gain\s*cost\s*basis.*?([\d.,]+)\s*CHF/i))) capitalGainCostBasis = parseFloat(m[1].replace(/,/g, ''));
+        if (capitalGainPerInstr == null && (m = line.match(/Capital\s*gain\s*per\s*instrument\s+([\d.,]+)\s*CHF/i))) capitalGainPerInstr = parseFloat(m[1].replace(/,/g, ''));
+        if (totalCapitalGain == null && (m = line.match(/Total\s*capital\s*gain\s+([\d.,]+)\s*CHF/i))) totalCapitalGain = parseFloat(m[1].replace(/,/g, ''));
+
+        // S-SAR specific fields
+        if (pdfType === 'exercise-and-sell') {
+          if (exercisePrice == null && (m = line.match(/Exercise\s*price\s*\(FMV\)\s+([\d.,]+)\s*CHF/i))) exercisePrice = parseFloat(m[1].replace(/,/g, ''));
+          if (strikePrice == null && (m = line.match(/Strike\s*price.*?[−-]?([\d.,]+)\s*CHF/i))) strikePrice = parseFloat(m[1].replace(/,/g, ''));
+          if (gainPerInstr == null && (m = line.match(/Gain\s*per\s*instrument\s+([\d.,]+)\s*CHF/i))) gainPerInstr = parseFloat(m[1].replace(/,/g, ''));
+          if (exercisedQty == null && (m = line.match(/Exercised\s*quantity.*?([\d][\d\s,]*)\s*units?/i))) exercisedQty = parseFloat(m[1].replace(/[\s,]/g, ''));
+
+          // Tax withholding
+          if ((m = line.match(/Federal\s*Tax\s+[−-]?([\d.,\s]+)\s*CHF/i))) taxWithholding.federal = parseFloat(m[1].replace(/[\s,]/g, ''));
+          if ((m = line.match(/State\s*Tax.*?[−-]?([\d.,\s]+)\s*CHF/i))) taxWithholding.state = parseFloat(m[1].replace(/[\s,]/g, ''));
+          if ((m = line.match(/Local\s*Tax.*?[−-]?([\d.,\s]+)\s*CHF/i))) taxWithholding.local = parseFloat(m[1].replace(/[\s,]/g, ''));
+          if ((m = line.match(/Medicare\s*Tax\s+[−-]?([\d.,\s]+)\s*CHF/i))) taxWithholding.medicare = parseFloat(m[1].replace(/[\s,]/g, ''));
+          if ((m = line.match(/Social\s*Security\s*Tax\s+[−-]?([\d.,\s]+)\s*CHF/i))) taxWithholding.socialSecurity = parseFloat(m[1].replace(/[\s,]/g, ''));
+        }
+      }
+
+      // Fallback: if exchange rate not found inline, scan for it near "Foreign exchange" context
+      if (pdfExchangeRate == null) {
+        for (let i = 0; i < allLines.length; i++) {
+          if (/Foreign\s*exchange/i.test(allLines[i]) || /Exchange\s*rate/i.test(allLines[i])) {
+            for (let j = Math.max(0, i - 3); j < Math.min(allLines.length, i + 5); j++) {
+              const m = allLines[j].match(/^([\d]\.\d{3,})$/);
+              if (m && pdfExchangeRate == null) { pdfExchangeRate = parseFloat(m[1]); }
+            }
+            if (pdfExchangeRate != null) break;
+          }
+        }
+        if (pdfExchangeRate == null) ll(log, 'log-warn', '  WARNING: Exchange rate not found in PDF');
+      }
+
+      // For exersales, resolve totalQty (resulting shares = smaller) and exercisedQty (larger)
+      // from all "NNN units" values. Handles European space-thousands (e.g. "1 088 units").
+      if (pdfType === 'exercise-and-sell') {
+        const unitValues = [];
+        for (const line of allLines) {
+          const m = line.match(/([\d][\d\s,]*)\s*units?\b/i);
+          if (m) unitValues.push(parseFloat(m[1].replace(/[\s,]/g, '')));
+        }
+        const unique = [...new Set(unitValues)].sort((a, b) => a - b);
+        if (unique.length >= 2) {
+          const smallest = unique[0], largest = unique[unique.length - 1];
+          if (totalQty == null || totalQty === largest) totalQty = smallest;
+          if (exercisedQty == null) exercisedQty = largest;
+        }
+      }
+
+      if (pdfType === 'exercise-and-sell' && totalCapitalGain == null && grossProceeds != null && exerciseGrossProceeds != null) {
+        totalCapitalGain = grossProceeds - exerciseGrossProceeds;
+      }
+      ll(log, 'log-info', `  txnId=${txnId} execDate=${execDate} qty=${totalQty} price=${salePrice} net=${netProceeds} gain=${totalCapitalGain} grossProc=${exerciseGrossProceeds} fxRate=${pdfExchangeRate}`);
+
+      // Parse "Transaction details - Capital gain" table (regular sales only, page 3)
+      // Row pattern: Plan  Grant date  Sale qty  Sale price CHF  Sale proceeds CHF  Cost basis CHF  Total cost basis CHF  Total capital gain CHF
+      const allocRaw = [];
+      // Simpler pattern - match lines with plan name, date, and multiple CHF values
+      const saleRowRe = /^(.+?)\s+(\d{1,2}\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\s+\d{4})\s+([\d.]+)\s+([\d.,]+)\s+CHF\s+([\d.,\s]+?)\s*CHF\s+([\d.,]+)\s+CHF\s+([\d.,\s]+?)\s*CHF\s+([\d.,\s]+?)\s*CHF\s*$/i;
+
+      for (const line of allLines) {
+        if (line.match(/^Plan\b|^Grant\s*date|^Sale\s*quantity|^Total\b|Computershare|IMPORTANT/i)) continue;
+        const m = line.match(saleRowRe);
+        if (m) {
+          const rawDate = m[2].trim();
+          const normDate = normaliseDate(rawDate);
+          const qty = parseFloat(m[3]);
+          const rowSalePrice = parseFloat(m[4].replace(/,/g, ''));
+          const proceeds = parseFloat(m[5].replace(/[\s,]/g, ''));
+          const costBasis = parseFloat(m[6].replace(/,/g, ''));
+          const totalCostBasis = parseFloat(m[7].replace(/[\s,]/g, ''));
+          const capitalGain = parseFloat(m[8].replace(/[\s,]/g, ''));
+          if (qty > 0) {
+            allocRaw.push({ plan: m[1].trim(), rawGrantDate: rawDate, normDate, qty, salePrice: rowSalePrice, proceeds, costBasis, totalCostBasis, capitalGain });
+            ll(log, 'log-info', `  Row: date=${normDate} qty=${qty} costBasis=${costBasis} gain=${capitalGain}`);
+          }
+        }
+      }
+
+      // Combine rows with same date+costBasis
+      const combinedClean = {};
+      allocRaw.forEach(r => {
+        const key = `${r.normDate}|${r.costBasis}`;
+        if (!combinedClean[key]) combinedClean[key] = { plan: r.plan, rawGrantDate: r.rawGrantDate, normDate: r.normDate, costBasis: r.costBasis, salePrice: r.salePrice, qty: 0, proceeds: 0, totalCostBasis: 0, capitalGain: 0, count: 0 };
+        combinedClean[key].qty += r.qty;
+        combinedClean[key].proceeds += r.proceeds || 0;
+        combinedClean[key].totalCostBasis += r.totalCostBasis || 0;
+        combinedClean[key].capitalGain += r.capitalGain || 0;
+        combinedClean[key].count++;
+      });
+
+      ll(log, 'log-info', `  Allocation groups after combining: ${Object.keys(combinedClean).length}`);
+
+      const usedGrantIds = new Set();
+      const allocations = Object.values(combinedClean).map(c => {
+        const grant = matchGrant(c.normDate, c.costBasis, usedGrantIds, log);
+        return { grantId: grant ? grant.id : null, plan: c.plan, rawGrantDate: c.normDate, qty: c.qty, salePrice: c.salePrice, proceeds: c.proceeds, costBasis: c.costBasis, totalCostBasis: c.totalCostBasis, capitalGain: c.capitalGain, combined: c.count > 1 ? c.count : undefined };
+      });
+
+      const sale = {
+        id: txnId, txnId, executionDate: execDate, settlementDate: settlDate, instrument, isin,
+        type: pdfType, totalQty, salePrice, grossProceeds, fees, netProceeds,
+        capitalGainCostBasis, capitalGainPerInstr, totalCapitalGain,
+        exercisePrice, strikePrice, gainPerInstr, exercisedQty,
+        exerciseGrossProceeds, pdfExchangeRate,
+        taxWithholding: Object.keys(taxWithholding).length ? taxWithholding : undefined,
+        allocations
+      };
+
+      const existing = S.sales.find(s => s.txnId === txnId);
+      if (existing) { Object.assign(existing, sale); ll(log, 'log-warn', `  Updated existing sale ${txnId}`); }
+      else { S.sales.push(sale); ll(log, 'log-ok', `  Saved ${pdfType} ${txnId}`); }
+    }
+
+    // ── Backup ────────────────────────────────────────────────────────────────────
+    function readBackup(file) {
+      const log = logEl('backup-log');
+      const reader = new FileReader();
+      reader.onload = ev => {
+        try {
+          const parsed = JSON.parse(ev.target.result);
+          if (!parsed.grants || !parsed.transfers) throw new Error('Invalid format');
+          if (!parsed.sales) parsed.sales = []; // Migration: add empty sales if missing
+          const salesCount = parsed.sales.length;
+          if (!confirm(`Replace all data with ${parsed.grants.length} grants, ${parsed.transfers.length} transfers, ${salesCount} sales?`)) return;
+          S = parsed; persist(); renderAll();
+          ll(log, 'log-ok', `Restored: ${S.grants.length} grants, ${S.transfers.length} transfers, ${S.sales.length} sales`);
+        } catch (err) { ll(log, 'log-err', 'Error: ' + err.message); }
+      };
+      reader.readAsText(file);
+    }
+
+    // ── Export ────────────────────────────────────────────────────────────────────
+    function exportJSON() {
+      dl(new Blob([JSON.stringify(S, null, 2)], { type: 'application/json' }), 'grant-tracker-backup-' + today() + '.json');
+    }
+    function exportCSV() {
+      const header = ['Transfer date', 'Transaction ID', 'Instrument', 'Plan', 'Vest date', 'Transfer qty', 'Cost basis/sh CHF', 'Total cost basis CHF', 'CHF/USD Rate', 'Cost basis/sh USD', 'Total cost basis USD', 'Grant order ref'];
+      const rows = [header];
+      S.transfers.forEach(t => (t.allocations || []).forEach(a => {
+        const g = S.grants.find(g => g.id === a.grantId);
+        const rate = g?.usdRate;
+        const plan = g ? g.plan : 'UNMATCHED';
+        const vestDate = g ? g.date : a.rawGrantDate;
+        const grantRef = a.grantId || '';
+        const shared = [t.executionDate, t.txnId, t.instrument, plan, vestDate];
+        if (a.originalRows && a.originalRows.length > 1) {
+          a.originalRows.forEach(r => {
+            const cbUsd = rate != null && r.costBasis != null ? (r.costBasis * rate).toFixed(2) : '';
+            const tbUsd = rate != null && r.totalBasis != null ? (r.totalBasis * rate).toFixed(2) : '';
+            rows.push([...shared, r.qty ?? '', r.costBasis ?? '', r.totalBasis ?? '', rate != null ? rate.toFixed(4) : '', cbUsd, tbUsd, grantRef]);
+          });
+        } else {
+          const cbUsd = rate != null && a.costBasis != null ? (a.costBasis * rate).toFixed(2) : '';
+          const tbUsd = rate != null && a.totalBasis != null ? (a.totalBasis * rate).toFixed(2) : '';
+          rows.push([...shared, a.qty ?? '', a.costBasis ?? '', a.totalBasis ?? '', rate != null ? rate.toFixed(4) : '', cbUsd, tbUsd, grantRef]);
+        }
+      }));
+      dl(new Blob([rows.map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\n')], { type: 'text/csv' }), 'grant-tracker-transfers-' + today() + '.csv');
+    }
+    function exportRsuSalesCSV() {
+      const header = ['Sale date', 'Transaction ID', 'Instrument', 'Plan', 'Vest date', 'Sale qty', 'Sale price CHF', 'Proceeds CHF', 'Cost basis/sh CHF', 'Cost basis/sh USD', 'Capital gain CHF', 'CHF/USD Rate', 'Sale price USD', 'Capital gain USD', 'Grant order ref'];
+      const rows = [header];
+      (S.sales || []).filter(s => s.type !== 'exercise-and-sell').forEach(sale => {
+        (sale.allocations || []).forEach(a => {
+          const g = S.grants.find(g => g.id === a.grantId);
+          const rate = g?.usdRate ?? sale.usdRate;
+          const plan = g ? g.plan : (a.plan || 'UNMATCHED');
+          const vestDate = g ? g.date : a.rawGrantDate;
+          const grantRef = a.grantId || '';
+          const cbUsd = rate != null && a.costBasis != null ? (a.costBasis * rate).toFixed(2) : '';
+          const spUsd = rate != null && a.salePrice != null ? (a.salePrice * rate).toFixed(2) : '';
+          const cgUsd = rate != null && a.capitalGain != null ? (a.capitalGain * rate).toFixed(2) : '';
+          rows.push([sale.executionDate, sale.txnId, sale.instrument, plan, vestDate, a.qty ?? '', a.salePrice ?? '', a.proceeds ?? '', a.costBasis ?? '', cbUsd, a.capitalGain ?? '', rate != null ? rate.toFixed(4) : '', spUsd, cgUsd, grantRef]);
+        });
+      });
+      dl(new Blob([rows.map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\n')], { type: 'text/csv' }), 'grant-tracker-rsu-sales-' + today() + '.csv');
+    }
+    function exportSsarCSV() {
+      const header = ['Exercise date', 'Transaction ID', 'Instrument', 'Exercised qty', 'Resulting shares', 'Sale price CHF', 'Gross proceeds CHF', 'Fees CHF', 'Net proceeds CHF', 'Exercise gross proceeds CHF', 'Capital gain CHF', 'Exchange rate', 'Capital gain USD', 'Federal tax CHF', 'State tax CHF', 'Medicare tax CHF', 'Social Security tax CHF'];
+      const rows = [header];
+      (S.sales || []).filter(s => s.type === 'exercise-and-sell').forEach(sale => {
+        const r = sale.pdfExchangeRate;
+        const tw = sale.taxWithholding || {};
+        rows.push([sale.executionDate, sale.txnId, sale.instrument, sale.exercisedQty ?? '', sale.totalQty ?? '',
+          sale.salePrice ?? '', sale.grossProceeds ?? '', sale.fees ?? '', sale.netProceeds ?? '',
+          sale.exerciseGrossProceeds ?? '', sale.totalCapitalGain ?? '', r ?? '',
+          r && sale.totalCapitalGain != null ? (sale.totalCapitalGain * r).toFixed(2) : '',
+          tw.federal ?? '', tw.state ?? '', tw.medicare ?? '', tw.socialSecurity ?? '']);
+      });
+      dl(new Blob([rows.map(r => r.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\n')], { type: 'text/csv' }), 'grant-tracker-ssar-exercises-' + today() + '.csv');
+    }
+    function dl(blob, name) { const u = URL.createObjectURL(blob), a = document.createElement('a'); a.href = u; a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(u); a.remove() }, 100); }
+    function today() { return new Date().toISOString().slice(0, 10); }
+
+    // ── Parse helpers ─────────────────────────────────────────────────────────────
+    function splitLine(line, delim) {
+      const result = []; let cur = '', inQ = false;
+      for (let i = 0; i < line.length; i++) {
+        const c = line[i];
+        if (c === '"') { inQ = !inQ; continue; }
+        if (c === delim && !inQ) { result.push(cur.trim()); cur = ''; continue; }
+        cur += c;
+      }
+      result.push(cur.trim()); return result;
+    }
+    function parseNum(s) {
+      if (!s && s !== 0) return null;
+      const c = String(s).replace(/[^\d.,\-]/g, '');
+      // handle European "1.234,56" vs US "1,234.56"
+      const n = c.match(/,\d{2}$/) ? parseFloat(c.replace(/\./g, '').replace(',', '.')) : parseFloat(c.replace(/,/g, ''));
+      return isNaN(n) ? null : n;
+    }
+    function parseCurrency(s) { const m = String(s).match(/([A-Z]{3}|\$|€|£)/); return m ? m[1] : ''; }
+
+    const MNAMES = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
+    function normaliseDate(s) {
+      if (!s) return '';
+      s = s.trim().replace(/,/g, '').replace(/\s+/g, ' ');
+      if (s.match(/^\d{4}-\d{2}-\d{2}$/)) return s;
+      let m;
+      if ((m = s.match(/^(\d{1,2})\s+([A-Za-z]{3,})\s+(\d{4})$/i))) {
+        const mo = MNAMES[m[2].toLowerCase().slice(0, 3)];
+        if (mo !== undefined) return `${m[3]}-${String(mo + 1).padStart(2, '0')}-${String(m[1]).padStart(2, '0')}`;
+      }
+      if ((m = s.match(/^([A-Za-z]{3,})\s+(\d{1,2})\s+(\d{4})$/i))) {
+        const mo = MNAMES[m[1].toLowerCase().slice(0, 3)];
+        if (mo !== undefined) return `${m[3]}-${String(mo + 1).padStart(2, '0')}-${String(m[2]).padStart(2, '0')}`;
+      }
+      const d = new Date(s); if (!isNaN(d)) return d.toISOString().slice(0, 10);
+      return s;
+    }
+
+    // ── Boot ──────────────────────────────────────────────────────────────────────
+    function initGuide() {
+      const el = document.getElementById('guide');
+      const hint = document.getElementById('guide-hint');
+      if (S.grants.length || S.transfers.length) el.classList.remove('open');
+      new MutationObserver(() => {
+        hint.textContent = el.classList.contains('open') ? 'click to collapse' : 'click to expand';
+      }).observe(el, { attributes: true, attributeFilter: ['class'] });
+      hint.textContent = el.classList.contains('open') ? 'click to collapse' : 'click to expand';
+    }
+
+    hydrate(); renderAll(); initGuide();
+  </script>
+</body>
+
+</html>
